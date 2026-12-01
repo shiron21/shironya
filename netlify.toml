@@ -1,0 +1,7 @@
+[build]
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/solve"
+  to = "/.netlify/functions/solve"
+  status = 200
