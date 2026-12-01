@@ -135,7 +135,7 @@ function run(q) {
     if (t.set != null) s += ` (표적 ${sets[t.set].join("·")} 중 택일)`;
     return s + ` [좌표 ${fmt(t.p)}, 거리 ${r.toFixed(2)}km, 근거 ${t.support.length}건]`;
   }).filter(Boolean);
-  return [...lines, ...issues].join("\n") || "후보 없음. 교차 데이터 부족.";
+  return "IRON NEST 게임 (가상 좌표 · 실제 지리·무기 무관)\n" + ([...lines, ...issues].join("\n") || "후보 없음. 교차 데이터 부족.");
 }
 
 exports.handler = async ev => {
