@@ -4,26 +4,25 @@ const W = 20, H = 10;
 const TABLE = require("./firing_table.json"); // 장약별 사격표 (교체 가능)
 const AMMO = require("./ammo.json"); // 탄종 테이블 (값은 사용자 제공 전까지 null)
 
-// 정밀사격 분면: 격자(또는 0.1km 칸)를 4등분한 한 분면의 중심을 조준점으로 쓴다. 수학 사분면 관례.
+// 조준점 규칙 (IRFCS snapPoint 와 동일): 좌표 "I6 5-3" 은 그 0.1km(100m) 칸의 **중앙**(+0.05km)을 뜻한다. "I6" 만 쓰면 1km 격자의 중앙.
+// 정밀사격 분면: 칸(0.1km 또는 1km 격자)을 4등분한 한 분면의 중심. 수학 사분면 관례.
 const QUAD = { 1: [0.75, 0.75], 2: [0.25, 0.75], 3: [0.25, 0.25], 4: [0.75, 0.25] }; // [동쪽 비율, 북쪽 비율]: 1=북동 2=북서 3=남서 4=남동
 const QUAD_SUFFIX = /\s*(?:[Qq]\s*[1-4]|[1-4]\s*사분면)\s*$/;
-// "I6 5-3" (0.1km), "I6 Q1" / "I6 1사분면" (1km 격자의 1분면 중심), "I6 5-3 Q2" (0.1km 칸의 2분면 중심)
+// "I6 5-3" (0.1km 칸 중앙), "I6" (1km 격자 중앙), "I6 Q1"/"I6 1사분면" (1km 격자의 1분면), "I6 5-3 Q2" (0.1km 칸의 2분면)
 const parse = s => {
   const m = /^([A-Ta-t])\s*(\d{1,2})(?:\s*([0-9])\s*[- ]\s*([0-9]))?(?:\s*(?:[Qq]\s*([1-4])|([1-4])\s*사분면))?$/.exec(s.replace(/[_+]/g, " ").trim());
-  const quad = m && (m[5] || m[6]);
-  if (!m || (m[3] == null && !quad)) throw new Error(`좌표 형식 오류: ${s} (예: I6 5-3, 정밀사격 I6 Q1)`);
-  const row = +m[2]; if (row < 1 || row > 10) throw new Error("세로 격자는 1~10");
-  const col = m[1].toUpperCase().charCodeAt(0) - 65;
-  if (m[3] == null) { const [fx, fy] = QUAD[quad]; return Object.assign([col + fx, row - 1 + fy], { quad: +quad, cell: `${m[1].toUpperCase()}${row}` }); }
-  const o = [col + +m[3] / 10, row - 1 + +m[4] / 10];
-  if (!quad) return o;
+  if (!m) throw new Error(`좌표 형식 오류: ${s} (예: I6 5-3, I6, 정밀사격 I6 Q1)`);
+  const quad = m[5] || m[6], row = +m[2]; if (row < 1 || row > 10) throw new Error("세로 격자는 1~10");
+  const col = m[1].toUpperCase().charCodeAt(0) - 65, L = m[1].toUpperCase();
+  const fine = m[3] != null, size = fine ? 0.1 : 1;
+  const o = fine ? [col + +m[3] / 10, row - 1 + +m[4] / 10] : [col, row - 1];
+  if (!quad) return [o[0] + size / 2, o[1] + size / 2];
   const [fx, fy] = QUAD[quad];
-  return Object.assign([o[0] + fx / 10, o[1] + fy / 10], { quad: +quad, cell: `${m[1].toUpperCase()}${row} ${m[3]}-${m[4]}` });
+  return Object.assign([o[0] + size * fx, o[1] + size * fy], { quad: +quad, cell: fine ? `${L}${row} ${m[3]}-${m[4]}` : `${L}${row}` });
 };
-const fmt = p => {
+const fmt = p => { // 점이 속한 0.1km 칸 (IRFCS 와 동일하게 내림)
   const x = Math.min(Math.max(p[0], 0), W - 1e-9), y = Math.min(Math.max(p[1], 0), H - 1e-9);
-  let cx = Math.floor(x), cy = Math.floor(y), ix = Math.round((x - cx) * 10), iy = Math.round((y - cy) * 10);
-  if (ix === 10) { cx++; ix = 0; } if (iy === 10) { cy++; iy = 0; }
+  const cx = Math.floor(x), cy = Math.floor(y), ix = Math.min(9, Math.floor((x - cx) * 10 + 1e-9)), iy = Math.min(9, Math.floor((y - cy) * 10 + 1e-9));
   return `${String.fromCharCode(65 + Math.min(cx, 19))}${Math.min(cy, 9) + 1} ${ix}-${iy}`;
 };
 const inmap = p => p[0] >= -0.05 && p[0] <= W + 0.05 && p[1] >= -0.05 && p[1] <= H + 0.05;

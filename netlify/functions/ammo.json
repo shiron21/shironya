@@ -1,6 +1,10 @@
 {
-  "_note": "탄종 테이블 (자리만). 값은 사용자가 제공하기 전까지 null. blastRadiusKm: 효과 반경(km), chargeMin/chargeMax: 허용 장약(null=제한 없음), note: 비고.",
-  "AP": { "name": null, "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": null },
-  "H": { "name": null, "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": null },
-  "광범위 폭탄": { "name": null, "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": null }
+  "_note": "탄종 테이블. 출처: irfcs index.html 의 SHELLS/RADII (효과반경 m → km). null = 미설정(IRFCS 'Not configured'). chargeMin/chargeMax: 허용 장약(null=제한 없음). IRFCS 는 탄종별 장약 제한 없음.",
+  "HCHE": { "name": "HCHE", "blastRadiusKm": 0.5, "chargeMin": null, "chargeMax": null, "note": "IRFCS 기본 탄종" },
+  "HE": { "name": "HE", "blastRadiusKm": 0.25, "chargeMin": null, "chargeMax": null, "note": null },
+  "AP": { "name": "AP", "blastRadiusKm": 0.05, "chargeMin": null, "chargeMax": null, "note": null },
+  "S.T.A.R": { "name": "S.T.A.R", "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": "효과반경 미설정" },
+  "PHOSGENE GAS": { "name": "PHOSGENE GAS", "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": "효과반경 미설정" },
+  "SMOKE": { "name": "SMOKE", "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": "효과반경 미설정" },
+  "TEAR GAS": { "name": "TEAR GAS", "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": "효과반경 미설정" }
 }
