@@ -1,7 +1,8 @@
 // IRON NEST 계산 엔진 (stateless). 게임 가상 좌표 전용.
 // GET /solve?base=E5_0-0&obs=1:I6_0-0,2:K4_0-0&rep=1:90:,2:45:&charge=4&all=1
 const W = 20, H = 10;
-const TABLE = { maxElev: 60, charges: Object.fromEntries([1,2,3,4,5,6].map(c => [c, [[c, 12], [5 * c, 60]]])) };
+const TABLE = require("./firing_table.json"); // 장약별 사격표 (교체 가능)
+const AMMO = require("./ammo.json"); // 탄종 테이블 (값은 사용자 제공 전까지 null)
 
 const parse = s => {
   const m = /^\s*([A-Ta-t])\s*(\d{1,2})\s*([0-9])\s*[- ]\s*([0-9])\s*$/.exec(s.replace(/[_+]/g, " "));
@@ -66,10 +67,11 @@ function interp(pairs, r) {
   }
   return pairs[0][1];
 }
-function firing(r, charge) {
-  const all = {};
-  for (const [c, v] of Object.entries(TABLE.charges)) { const e = interp(v, r); if (e != null && e <= TABLE.maxElev + 1e-9) all[c] = Math.round(e * 10) / 10; }
+function firing(r, charge, ammo) {
+  const all = {}, lo = ammo?.chargeMin ?? -Infinity, hi = ammo?.chargeMax ?? Infinity;
+  for (const [c, v] of Object.entries(TABLE.charges)) { if (+c < lo || +c > hi) continue; const e = interp(v, r); if (e != null && e <= TABLE.maxElev + 1e-9) all[c] = e; }
   if (charge != null) {
+    if (charge < lo || charge > hi) return { why: `장약 ${charge} 는 탄종 ${ammo.id} 허용 범위 밖 (${lo === -Infinity ? "" : lo}~${hi === Infinity ? "" : hi})`, all };
     if (all[charge] != null) return { c: charge, e: all[charge], all };
     const v = TABLE.charges[charge];
     return { why: `장약 ${charge} 사거리 밖${v ? ` (유효 ${v[0][0]}~${v[v.length - 1][0]}km)` : ""}`, all };
@@ -115,31 +117,129 @@ function findTargets(obs, reps, tol, maxT) {
   return { targets, issues };
 }
 
+// ── 사격 결과 보정 훅 (공식 미정: 기본은 항등). 사용자가 공식을 주면 hooks.applyCorrection 만 교체.
+// sol = {az, range, charge, elev}, ctx = {target, base, p, ammo, shots}. 새 sol 을 돌려주거나 falsy 면 원본 사용.
+const SHOT_FIELDS = ["target", "az", "charge", "elev", "ammo", "result", "devDir", "devKm"]; // result: 명중/근접/이탈
+const normShots = a => Array.isArray(a) ? a.map(s => Object.fromEntries(SHOT_FIELDS.map(k => [k, s?.[k] ?? null]))) : [];
+const hooks = { applyCorrection: sol => sol };
+
+const numOrNull = v => v == null || v === "" || !Number.isFinite(+v) ? null : +v;
+const cmpNum = (a, b) => (isNaN(+a) || isNaN(+b)) ? String(a).localeCompare(String(b)) : +a - +b;
+
 function run(q) {
   if (!q.base) return "기준 위치 미등록.";
-  const base = parse(q.base), obs = new Map(), reps = new Map();
-  for (const t of (q.obs || "").split(",").filter(Boolean)) { const k = t.indexOf(":"); obs.set(+t.slice(0, k), parse(t.slice(k + 1))); }
-  (q.rep || "").split(",").filter(Boolean).forEach((t, n) => {
-    const [o, az, d] = t.split(":"); const r = { obs: +o };
-    if (az) r.az = +az; if (d) r.dist = +d;
-    if (r.az == null && r.dist == null) throw new Error(`보고 ${t}: 방위각 또는 거리 필요`);
+  const base = parse(q.base), obs = new Map(), reps = new Map(), issues = [];
+  const dg = numOrNull(q.digits), digits = dg == null ? 1 : Math.min(4, Math.max(0, Math.round(dg)));
+  const rd = x => Math.round(x * 10 ** digits) / 10 ** digits;
+  const fmtAz = a => { const s = a.toFixed(digits); return +s >= 360 ? (0).toFixed(digits) : s; };
+
+  if (Array.isArray(q.obs)) for (const o of q.obs) obs.set(+o.id, parse(String(o.pos)));
+  else for (const t of (q.obs || "").split(",").filter(Boolean)) { const k = t.indexOf(":"); obs.set(+t.slice(0, k), parse(t.slice(k + 1))); }
+
+  const repList = Array.isArray(q.rep) ? q.rep.map(r => ({ obs: r.obs, az: r.az, dist: r.dist, group: r.group }))
+    : (q.rep || "").split(",").filter(Boolean).map(t => { const [o, az, d, g] = t.split(":"); return { obs: o, az, dist: d, group: g }; });
+  repList.forEach((x, n) => {
+    const r = { obs: +x.obs }, az = numOrNull(x.az), d = numOrNull(x.dist), g = numOrNull(x.group);
+    if (az != null) r.az = az; if (d != null) r.dist = d; if (g != null) r.group = g;
+    if (r.az == null && r.dist == null) throw new Error(`보고 ${n + 1}: 방위각 또는 거리 필요`);
     reps.set(n + 1, r);
   });
-  const { targets, issues } = findTargets(obs, reps, +(q.tol || 0.3), +(q.max || 20));
-  const sets = {}; targets.forEach((t, n) => { if (t.set != null) (sets[t.set] ||= []).push(n + 1); });
-  const lines = targets.map((t, n) => {
-    const r = dist(base, t.p), f = firing(r, q.charge ? +q.charge : null);
-    if (q.target && +q.target !== n + 1) return null;
-    let s = `표적 ${n + 1}. 방위각 ${azOf(base, t.p).toFixed(1)}도. ` + (f.c != null ? `장약 ${f.c}, 고각 ${f.e}도.` : `제원 산출 불가(${f.why}).`);
-    if (q.all) s += " 타 장약: " + Object.entries(f.all).filter(([c]) => +c !== f.c).map(([c, e]) => `${c}번 ${e}도`).join(", ") + ".";
-    if (t.set != null) s += ` (표적 ${sets[t.set].join("·")} 중 택일)`;
-    return s + ` [좌표 ${fmt(t.p)}, 거리 ${r.toFixed(2)}km, 근거 ${t.support.length}건]`;
-  }).filter(Boolean);
-  return "IRON NEST 게임 (가상 좌표 · 실제 지리·무기 무관)\n" + ([...lines, ...issues].join("\n") || "후보 없음. 교차 데이터 부족.");
+
+  const ammoId = q.ammo ? String(q.ammo) : null;
+  const ammoKey = ammoId && Object.keys(AMMO).find(k => !k.startsWith("_") && (k === ammoId || k.toUpperCase() === ammoId.toUpperCase()));
+  const ammo = ammoKey ? { id: ammoKey, ...AMMO[ammoKey] } : null;
+  if (ammoId && !ammo) issues.push(`탄종 미등록: ${ammoId} (등록: ${Object.keys(AMMO).filter(k => !k.startsWith("_")).join(", ")})`);
+
+  const tin = Array.isArray(q.targets) ? q.targets : String(q.tg || "").split(",").filter(Boolean).map(t => { const k = t.indexOf(":"); return k < 0 ? { pos: t } : { id: t.slice(0, k), pos: t.slice(k + 1) }; });
+  const fin = Array.isArray(q.friendlies) ? q.friendlies : String(q.fr || "").split(",").filter(Boolean).map(t => { const [id, pos, kind, safeKm] = t.split(":"); return { id, pos, kind, safeKm }; });
+  const friendlies = fin.map(f => ({ id: String(f.id ?? "?"), pos: parse(String(f.pos)), kind: f.kind ?? null, safeKm: numOrNull(f.safeKm) }));
+  const shots = normShots(q.shots);
+
+  const tol = +(q.tol || 0.3), maxT = +(q.max || 20);
+  const groups = new Map(), pool = new Map();
+  for (const [i, r] of reps) { if (r.group != null) { if (!groups.has(r.group)) groups.set(r.group, new Map()); groups.get(r.group).set(i, r); } else pool.set(i, r); }
+  const direct = tin.map(t => ({ id: t.id == null || t.id === "" ? null : String(t.id), p: parse(String(t.pos)) }));
+  const used = new Set([...groups.keys(), ...direct.map(d => d.id).filter(x => x != null)].map(String));
+  let nextN = 1; const nextFree = () => { while (used.has(String(nextN))) nextN++; used.add(String(nextN)); return nextN; };
+
+  const entries = []; // {num, sub, p, support, alt}
+  for (const g of [...groups.keys()].sort((a, b) => a - b)) {
+    const { targets: ts, issues: is } = findTargets(obs, groups.get(g), tol, 1);
+    issues.push(...is.map(s => `${s} (그룹 ${g})`));
+    if (!ts.length) issues.push(`표적 ${g}: 후보 없음. 교차 데이터 부족`);
+    const labels = ts.map((_, k) => ts.length > 1 ? `${g}-${k + 1}` : `${g}`);
+    ts.forEach((t, k) => entries.push({ num: g, sub: ts.length > 1 ? k + 1 : null, p: t.p, support: t.support, alt: ts.length > 1 ? `(표적 ${labels.join(", ")} 중 택일)` : null }));
+  }
+  const { targets: pts, issues: pis } = findTargets(obs, pool, tol, maxT);
+  issues.push(...pis);
+  const nums = pts.map(() => nextFree()), sets = {};
+  pts.forEach((t, k) => { if (t.set != null) (sets[t.set] ||= []).push(nums[k]); });
+  pts.forEach((t, k) => entries.push({ num: nums[k], sub: null, p: t.p, support: t.support, alt: t.set != null ? `(표적 ${sets[t.set].join("·")} 중 택일)` : null }));
+  for (const d of direct) entries.push({ num: d.id ?? nextFree(), sub: null, p: d.p, support: null, alt: null });
+  entries.sort((a, b) => cmpNum(a.num, b.num) || (a.sub || 0) - (b.sub || 0));
+
+  const lines = [], warns = [], noJudge = new Set();
+  for (const e of entries) {
+    const label = e.sub != null ? `${e.num}-${e.sub}` : String(e.num);
+    if (q.target != null && q.target !== "" && String(q.target) !== String(e.num) && String(q.target) !== label) continue;
+    const r = dist(base, e.p), f = firing(r, q.charge ? +q.charge : null, ammo);
+    const sol = hooks.applyCorrection({ az: azOf(base, e.p), range: r, charge: f.c ?? null, elev: f.e ?? null }, { target: label, base, p: e.p, ammo: ammoKey || null, shots }) || { az: azOf(base, e.p), charge: f.c ?? null, elev: f.e ?? null };
+    let s = `표적 ${label}. 방위각 ${fmtAz(sol.az)}도. ` + (sol.charge != null ? `장약 ${sol.charge}, 고각 ${rd(sol.elev)}도.` : `제원 산출 불가(${f.why}).`);
+    if (q.all) s += " 타 장약: " + Object.entries(f.all).filter(([c]) => +c !== f.c).map(([c, el]) => `${c}번 ${rd(el)}도`).join(", ") + ".";
+    if (e.alt) s += ` ${e.alt}`;
+    lines.push(s + ` [좌표 ${fmt(e.p)}, 거리 ${r.toFixed(2)}km${e.support ? `, 근거 ${e.support.length}건` : ""}]`);
+    for (const fr of friendlies) {
+      const thr = [ammo?.blastRadiusKm, fr.safeKm].filter(v => v != null);
+      if (!thr.length) { noJudge.add(fr.id); continue; }
+      const d = dist(e.p, fr.pos);
+      if (d <= Math.max(...thr) + 1e-9) warns.push(`아군 근접 경고: ${fr.id} ${d.toFixed(2)}km (표적 ${label})`);
+    }
+  }
+  for (const id of noJudge) warns.push(`아군 근접 판정 불가: ${id} (안전거리·폭발반경 미설정)`);
+  return "IRON NEST 게임 (가상 좌표 · 실제 지리·무기 무관)\n" + ([...lines, ...warns, ...issues].join("\n") || "후보 없음. 교차 데이터 부족.");
 }
+
+// 도구 호출(JSON 인자) → run(). 로컬 MCP·Worker 가 공통으로 쓴다. 첫 줄 안내문은 제거.
+function runArgs(a = {}) {
+  const q = { base: a.base, obs: a.observers || [], rep: a.reports || [], targets: a.targets, friendlies: a.friendlies, ammo: a.ammo, digits: a.digits, shots: a.shots };
+  if (a.charge) q.charge = String(a.charge);
+  if (a.all_charges) q.all = "1";
+  if (a.target != null) q.target = String(a.target);
+  if (a.base != null) q.base = String(a.base);
+  return run(q).replace(/^IRON NEST 게임[^\n]*\n/, "");
+}
+
+// MCP 도구 정의 (JSON Schema). 로컬 MCP·Worker 가 이것을 그대로 노출한다.
+const toolSpec = {
+  name: "solve",
+  description: "IRON NEST 게임(가상 좌표) 표적 교차점 탐색 + 포 제원 계산. 실제 지리·무기와 무관. 계산할 때마다 등록된 데이터 전체를 넘기고, 응답 텍스트를 그대로 음성 전달할 것. 응답에 없는 값은 만들지 않는다. " +
+    "그룹 사격: reports 에 group(=표적 번호)을 주면 그룹별로 독립 계산해 표적 번호=그룹 번호로 출력. 좌표 직접 제원: targets 만 주면(observers/reports 생략 가능) base 에서 각 표적 좌표까지 방위각·장약·고각을 계산.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      base: { type: "string", description: '포 기준 위치 예 "E5 0-0"' },
+      observers: { type: "array", description: "관측반 위치 (표적 좌표 직접 제원이면 생략 가능)", items: { type: "object", properties: { id: { type: "number" }, pos: { type: "string" } }, required: ["id", "pos"] } },
+      reports: {
+        type: "array", description: "관측 보고. az(방위각 도)·dist(km) 중 하나 이상. group 을 주면 같은 group 끼리만 교차(표적 번호=group). group 없으면 전체 풀에서 처리. 개수 제한 없음",
+        items: { type: "object", properties: { obs: { type: "number" }, az: { type: "number" }, dist: { type: "number" }, group: { type: "number", description: "표적(그룹) 번호" } }, required: ["obs"] },
+      },
+      targets: { type: "array", description: "표적 좌표를 직접 아는 경우. 관측 계산 없이 제원만 산출. id 생략 시 빈 번호 자동 부여", items: { type: "object", properties: { id: { type: "number" }, pos: { type: "string", description: '예 "B8 8-5"' } }, required: ["pos"] } },
+      friendlies: { type: "array", description: "아군/민간 위치. 표적과의 거리가 안전거리(safeKm) 또는 탄종 폭발반경 이내면 경고만 추가(계산은 막지 않음)", items: { type: "object", properties: { id: { type: "string" }, pos: { type: "string" }, kind: { type: "string" }, safeKm: { type: "number" } }, required: ["id", "pos"] } },
+      ammo: { type: "string", description: "탄종 id (예 AP, H, 광범위 폭탄). 탄종 데이터는 사용자가 제공한 값만 사용" },
+      digits: { type: "number", description: "방위각·고각 소수 자릿수 (기본 1, 0~4). 반올림은 엔진이 처리하니 직접 근사하지 말 것" },
+      charge: { type: "number", description: "특정 장약 1~6. 생략하면 최소 장약" },
+      all_charges: { type: "boolean", description: "true면 타 장약 고각도 함께" },
+      target: { type: "number", description: "해당 표적 번호만 (그룹 후보는 번호 전체)" },
+    },
+    required: ["base"],
+  },
+};
 
 exports.handler = async ev => {
   let body; try { body = run(ev.queryStringParameters || {}); } catch (e) { body = `오류: ${e.message}`; }
   return { statusCode: 200, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }, body };
 };
 exports.run = run;
+exports.runArgs = runArgs;
+exports.toolSpec = toolSpec;
+exports.hooks = hooks;

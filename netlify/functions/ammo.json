@@ -1,0 +1,6 @@
+{
+  "_note": "탄종 테이블 (자리만). 값은 사용자가 제공하기 전까지 null. blastRadiusKm: 효과 반경(km), chargeMin/chargeMax: 허용 장약(null=제한 없음), note: 비고.",
+  "AP": { "name": null, "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": null },
+  "H": { "name": null, "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": null },
+  "광범위 폭탄": { "name": null, "blastRadiusKm": null, "chargeMin": null, "chargeMax": null, "note": null }
+}

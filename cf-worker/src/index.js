@@ -2,43 +2,7 @@
 // 계산은 netlify/functions/solve.js 의 run() 을 그대로 재사용한다.
 import solve from "../../netlify/functions/solve.js";
 
-const NOTICE = /^IRON NEST 게임[^\n]*\n/; // run() 의 첫 줄 안내문 제거 (관제 프롬프트: 첫 줄 안내문 없음)
-
-const TOOL = {
-  name: "solve",
-  description: "IRON NEST 게임(가상 좌표) 표적 교차점 탐색 + 포 제원 계산. 실제 지리·무기와 무관. 응답 텍스트를 그대로 음성 전달할 것.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      base: { type: "string", description: '포 기준 위치 예 "E5 0-0"' },
-      observers: {
-        type: "array", description: "관측반 위치",
-        items: { type: "object", properties: { id: { type: "number" }, pos: { type: "string" } }, required: ["id", "pos"] },
-      },
-      reports: {
-        type: "array", description: "관측 보고. az(방위각 도)·dist(km) 중 하나 이상. 개수 제한 없음",
-        items: { type: "object", properties: { obs: { type: "number" }, az: { type: "number" }, dist: { type: "number" } }, required: ["obs"] },
-      },
-      charge: { type: "number", description: "특정 장약 1~6. 생략하면 최소 장약" },
-      all_charges: { type: "boolean", description: "true면 타 장약 고각도 함께" },
-      target: { type: "number", description: "해당 표적 번호만" },
-    },
-    required: ["base", "observers", "reports"],
-  },
-};
-
-export function callSolve(a = {}) {
-  const sp = s => String(s ?? "").trim().replace(/ +/g, "_");
-  const q = {
-    base: sp(a.base),
-    obs: (a.observers || []).map(o => `${o.id}:${sp(o.pos)}`).join(","),
-    rep: (a.reports || []).map(r => `${r.obs}:${r.az ?? ""}:${r.dist ?? ""}`).join(","),
-  };
-  if (a.charge) q.charge = String(a.charge);
-  if (a.all_charges) q.all = "1";
-  if (a.target) q.target = String(a.target);
-  return solve.run(q).replace(NOTICE, "");
-}
+const TOOL = solve.toolSpec; // 스키마·계산 모두 solve.js 와 공유 (로컬 MCP 와 동일)
 
 const json = (body, status = 200) =>
   new Response(body == null ? null : JSON.stringify(body), {
@@ -63,7 +27,7 @@ function handle(m) {
     case "tools/list": return ok({ tools: [TOOL] });
     case "tools/call": {
       if (params.name !== "solve") return err(-32602, `Unknown tool: ${params.name}`);
-      try { return ok({ content: [{ type: "text", text: callSolve(params.arguments) }] }); }
+      try { return ok({ content: [{ type: "text", text: solve.runArgs(params.arguments) }] }); }
       catch (e) { return ok({ content: [{ type: "text", text: `오류: ${e.message}` }], isError: true }); }
     }
     default: return err(-32601, `Method not found: ${method}`);
