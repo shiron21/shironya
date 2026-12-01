@@ -78,4 +78,17 @@ eq("A3 기본 훅 = 항등", solve.runArgs({ ...B, reports: AZ, shots: [{ target
 eq("A4 firing_table.json 존재/장약 6개", Object.keys(createRequire(import.meta.url)("../netlify/functions/firing_table.json").charges).length, 6);
 eq("C toolSpec 입력 필드", ["group", "targets", "friendlies", "ammo", "digits"].every(k => JSON.stringify(solve.toolSpec).includes(`"${k}"`)), true);
 
+// ── 정밀사격 분면 (1=북동 2=북서 3=남서 4=남동, 격자 4등분의 중심 조준; E5=(4,4), I6 격자 원점=(8,5))
+const Q = (t) => solve.runArgs({ base: "E5 0-0", targets: [t] }).split("\n");
+eq("Q 접미사 Q1", Q({ pos: "I6 Q1" })[0], "표적 1 1사분면. 방위각 69.8도. 장약 2, 고각 30.4도. [좌표 I6 1사분면, 거리 5.06km]");
+eq("Q 접미사 3사분면 = Q3", Q({ pos: "I6 3사분면" })[0], "표적 1 3사분면. 방위각 73.6도. 장약 1, 고각 53.2도. [좌표 I6 3사분면, 거리 4.43km]");
+eq("Q quad 필드(pos 는 격자만)", Q({ pos: "I6", quad: 2 })[0], /^표적 1 2사분면\. 방위각 67\.6도\. 장약 1, 고각 55\.2도\./);
+eq("Q quad=all → 4줄 1~4 순", Q({ pos: "I6", quad: "all" }).map(l => l.slice(0, 10)).join("|"), "표적 1 1사분면.|표적 1 2사분면.|표적 1 3사분면.|표적 1 4사분면.");
+eq("Q 4분면 고각 서로 다름(분면 효과)", new Set(Q({ pos: "I6", quad: "all" }).map(l => l.match(/고각 [\d.]+/)[0])).size, 4);
+eq("Q 0.1km 칸의 분면 (B8 8-5 Q1)", Q({ pos: "B8 8-5 Q1" })[0], /^표적 1 1사분면\. .*\[좌표 B8 8-5 1사분면, 거리 4\.1[56]km\]/);
+eq("Q 분면 없는 격자만 → 오류", (() => { try { Q({ pos: "I6" }); } catch (e) { return e.message; } })(), /좌표 형식 오류/);
+eq("Q 잘못된 quad → 오류", (() => { try { Q({ pos: "I6", quad: 5 }); } catch (e) { return e.message; } })(), /분면은 1~4 또는 all/);
+eq("Q 아군 경고는 분면 중심 기준", solve.runArgs({ base: "E5 0-0", targets: [{ pos: "I6", quad: "all" }], friendlies: [{ id: "F1", pos: "I6 9-9", safeKm: 0.5 }] }).split("\n").filter(l => l.startsWith("아군")).join("|"), "아군 근접 경고: F1 0.21km (표적 1 1사분면)");
+eq("Q 기존 좌표 형식 불변(I6 5-3)", Q({ pos: "I6 5-3" })[0], /\[좌표 I6 5-3, 거리/);
+
 console.log(`\n${n - fail}/${n} 통과`); process.exit(fail ? 1 : 0);

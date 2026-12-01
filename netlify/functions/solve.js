@@ -4,11 +4,21 @@ const W = 20, H = 10;
 const TABLE = require("./firing_table.json"); // 장약별 사격표 (교체 가능)
 const AMMO = require("./ammo.json"); // 탄종 테이블 (값은 사용자 제공 전까지 null)
 
+// 정밀사격 분면: 격자(또는 0.1km 칸)를 4등분한 한 분면의 중심을 조준점으로 쓴다. 수학 사분면 관례.
+const QUAD = { 1: [0.75, 0.75], 2: [0.25, 0.75], 3: [0.25, 0.25], 4: [0.75, 0.25] }; // [동쪽 비율, 북쪽 비율]: 1=북동 2=북서 3=남서 4=남동
+const QUAD_SUFFIX = /\s*(?:[Qq]\s*[1-4]|[1-4]\s*사분면)\s*$/;
+// "I6 5-3" (0.1km), "I6 Q1" / "I6 1사분면" (1km 격자의 1분면 중심), "I6 5-3 Q2" (0.1km 칸의 2분면 중심)
 const parse = s => {
-  const m = /^\s*([A-Ta-t])\s*(\d{1,2})\s*([0-9])\s*[- ]\s*([0-9])\s*$/.exec(s.replace(/[_+]/g, " "));
-  if (!m) throw new Error(`좌표 형식 오류: ${s} (예: I6 5-3)`);
+  const m = /^([A-Ta-t])\s*(\d{1,2})(?:\s*([0-9])\s*[- ]\s*([0-9]))?(?:\s*(?:[Qq]\s*([1-4])|([1-4])\s*사분면))?$/.exec(s.replace(/[_+]/g, " ").trim());
+  const quad = m && (m[5] || m[6]);
+  if (!m || (m[3] == null && !quad)) throw new Error(`좌표 형식 오류: ${s} (예: I6 5-3, 정밀사격 I6 Q1)`);
   const row = +m[2]; if (row < 1 || row > 10) throw new Error("세로 격자는 1~10");
-  return [m[1].toUpperCase().charCodeAt(0) - 65 + +m[3] / 10, row - 1 + +m[4] / 10];
+  const col = m[1].toUpperCase().charCodeAt(0) - 65;
+  if (m[3] == null) { const [fx, fy] = QUAD[quad]; return Object.assign([col + fx, row - 1 + fy], { quad: +quad, cell: `${m[1].toUpperCase()}${row}` }); }
+  const o = [col + +m[3] / 10, row - 1 + +m[4] / 10];
+  if (!quad) return o;
+  const [fx, fy] = QUAD[quad];
+  return Object.assign([o[0] + fx / 10, o[1] + fy / 10], { quad: +quad, cell: `${m[1].toUpperCase()}${row} ${m[3]}-${m[4]}` });
 };
 const fmt = p => {
   const x = Math.min(Math.max(p[0], 0), W - 1e-9), y = Math.min(Math.max(p[1], 0), H - 1e-9);
@@ -158,7 +168,14 @@ function run(q) {
   const tol = +(q.tol || 0.3), maxT = +(q.max || 20);
   const groups = new Map(), pool = new Map();
   for (const [i, r] of reps) { if (r.group != null) { if (!groups.has(r.group)) groups.set(r.group, new Map()); groups.get(r.group).set(i, r); } else pool.set(i, r); }
-  const direct = tin.map(t => ({ id: t.id == null || t.id === "" ? null : String(t.id), p: parse(String(t.pos)) }));
+  const direct = tin.map(t => {
+    const id = t.id == null || t.id === "" ? null : String(t.id), qd = t.quad == null || t.quad === "" ? null : String(t.quad).toLowerCase();
+    if (qd == null) return { id, ps: [parse(String(t.pos))] };
+    const pos = String(t.pos).replace(QUAD_SUFFIX, "");
+    if (qd === "all" || qd === "전체") return { id, ps: [1, 2, 3, 4].map(k => parse(`${pos} Q${k}`)) };
+    if (!/^[1-4]$/.test(qd)) throw new Error(`분면은 1~4 또는 all: ${t.quad}`);
+    return { id, ps: [parse(`${pos} Q${qd}`)] };
+  });
   const used = new Set([...groups.keys(), ...direct.map(d => d.id).filter(x => x != null)].map(String));
   let nextN = 1; const nextFree = () => { while (used.has(String(nextN))) nextN++; used.add(String(nextN)); return nextN; };
 
@@ -175,24 +192,24 @@ function run(q) {
   const nums = pts.map(() => nextFree()), sets = {};
   pts.forEach((t, k) => { if (t.set != null) (sets[t.set] ||= []).push(nums[k]); });
   pts.forEach((t, k) => entries.push({ num: nums[k], sub: null, p: t.p, support: t.support, alt: t.set != null ? `(표적 ${sets[t.set].join("·")} 중 택일)` : null }));
-  for (const d of direct) entries.push({ num: d.id ?? nextFree(), sub: null, p: d.p, support: null, alt: null });
-  entries.sort((a, b) => cmpNum(a.num, b.num) || (a.sub || 0) - (b.sub || 0));
+  for (const d of direct) { const num = d.id ?? nextFree(); for (const p of d.ps) entries.push({ num, sub: null, p, support: null, alt: null, quad: p.quad ?? null }); }
+  entries.sort((a, b) => cmpNum(a.num, b.num) || (a.sub || 0) - (b.sub || 0) || (a.quad || 0) - (b.quad || 0));
 
   const lines = [], warns = [], noJudge = new Set();
   for (const e of entries) {
-    const label = e.sub != null ? `${e.num}-${e.sub}` : String(e.num);
+    const label = e.sub != null ? `${e.num}-${e.sub}` : String(e.num), qlabel = e.quad ? ` ${e.quad}사분면` : "";
     if (q.target != null && q.target !== "" && String(q.target) !== String(e.num) && String(q.target) !== label) continue;
     const r = dist(base, e.p), f = firing(r, q.charge ? +q.charge : null, ammo);
     const sol = hooks.applyCorrection({ az: azOf(base, e.p), range: r, charge: f.c ?? null, elev: f.e ?? null }, { target: label, base, p: e.p, ammo: ammoKey || null, shots }) || { az: azOf(base, e.p), charge: f.c ?? null, elev: f.e ?? null };
-    let s = `표적 ${label}. 방위각 ${fmtAz(sol.az)}도. ` + (sol.charge != null ? `장약 ${sol.charge}, 고각 ${rd(sol.elev)}도.` : `제원 산출 불가(${f.why}).`);
+    let s = `표적 ${label}${qlabel}. 방위각 ${fmtAz(sol.az)}도. ` + (sol.charge != null ? `장약 ${sol.charge}, 고각 ${rd(sol.elev)}도.` : `제원 산출 불가(${f.why}).`);
     if (q.all) s += " 타 장약: " + Object.entries(f.all).filter(([c]) => +c !== f.c).map(([c, el]) => `${c}번 ${rd(el)}도`).join(", ") + ".";
     if (e.alt) s += ` ${e.alt}`;
-    lines.push(s + ` [좌표 ${fmt(e.p)}, 거리 ${r.toFixed(2)}km${e.support ? `, 근거 ${e.support.length}건` : ""}]`);
+    lines.push(s + ` [좌표 ${e.quad ? `${e.p.cell} ${e.quad}사분면` : fmt(e.p)}, 거리 ${r.toFixed(2)}km${e.support ? `, 근거 ${e.support.length}건` : ""}]`);
     for (const fr of friendlies) {
       const thr = [ammo?.blastRadiusKm, fr.safeKm].filter(v => v != null);
       if (!thr.length) { noJudge.add(fr.id); continue; }
       const d = dist(e.p, fr.pos);
-      if (d <= Math.max(...thr) + 1e-9) warns.push(`아군 근접 경고: ${fr.id} ${d.toFixed(2)}km (표적 ${label})`);
+      if (d <= Math.max(...thr) + 1e-9) warns.push(`아군 근접 경고: ${fr.id} ${d.toFixed(2)}km (표적 ${label}${qlabel})`);
     }
   }
   for (const id of noJudge) warns.push(`아군 근접 판정 불가: ${id} (안전거리·폭발반경 미설정)`);
@@ -223,7 +240,7 @@ const toolSpec = {
         type: "array", description: "관측 보고. az(방위각 도)·dist(km) 중 하나 이상. group 을 주면 같은 group 끼리만 교차(표적 번호=group). group 없으면 전체 풀에서 처리. 개수 제한 없음",
         items: { type: "object", properties: { obs: { type: "number" }, az: { type: "number" }, dist: { type: "number" }, group: { type: "number", description: "표적(그룹) 번호" } }, required: ["obs"] },
       },
-      targets: { type: "array", description: "표적 좌표를 직접 아는 경우. 관측 계산 없이 제원만 산출. id 생략 시 빈 번호 자동 부여", items: { type: "object", properties: { id: { type: "number" }, pos: { type: "string", description: '예 "B8 8-5"' } }, required: ["pos"] } },
+      targets: { type: "array", description: "표적 좌표를 직접 아는 경우. 관측 계산 없이 제원만 산출. id 생략 시 빈 번호 자동 부여. 정밀사격: 격자(또는 0.1km 칸)를 4분면으로 나눠 한 분면의 중심을 조준한다 (1=북동, 2=북서, 3=남서, 4=남동)", items: { type: "object", properties: { id: { type: "number" }, pos: { type: "string", description: '예 "B8 8-5". 분면 지정: "I6 Q1"(1km 격자의 1분면), "I6 1사분면", "B8 8-5 Q3"(0.1km 칸의 3분면)' }, quad: { type: ["number", "string"], description: '분면 1~4 또는 "all"(4개 분면 전부 각각 계산). pos 에 분면이 없으면 pos 를 그 격자로 본다 (예 pos "I6", quad 2)' } }, required: ["pos"] } },
       friendlies: { type: "array", description: "아군/민간 위치. 표적과의 거리가 안전거리(safeKm) 또는 탄종 폭발반경 이내면 경고만 추가(계산은 막지 않음)", items: { type: "object", properties: { id: { type: "string" }, pos: { type: "string" }, kind: { type: "string" }, safeKm: { type: "number" } }, required: ["id", "pos"] } },
       ammo: { type: "string", description: "탄종 id (예 AP, H, 광범위 폭탄). 탄종 데이터는 사용자가 제공한 값만 사용" },
       digits: { type: "number", description: "방위각·고각 소수 자릿수 (기본 1, 0~4). 반올림은 엔진이 처리하니 직접 근사하지 말 것" },
